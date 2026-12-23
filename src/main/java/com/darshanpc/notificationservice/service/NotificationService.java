@@ -3,6 +3,7 @@ package com.darshanpc.notificationservice.service;
 import com.darshanpc.notificationservice.model.NotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
@@ -13,40 +14,41 @@ import org.springframework.stereotype.Service;
 public class NotificationService {
 
     private final JavaMailSender mailSender;
+    private final SentEmailLog sentEmails;
 
+    @Value("${app.mail.from}")
+    private String from;
+
+    /**
+     * Emails both sides. Mail errors are thrown so Kafka retries the event; whichever email
+     * already went out is skipped on the retry.
+     */
     public void sendPaymentNotification(NotificationEvent event) {
-        try {
-//             Notify sender
-            sendEmail(
-                    event.getSenderEmail(),
-                    "Payment Sent - " + event.getReceiverEmail(),
-                    "Your payment of " + event.getAmount() + " has been sent successfully.\n" +
-                            "Transaction ID: " + event.getId() + "\n" +
-                            "Status: " + event.getStatus()
-            );
+        String noun = event.isRefund() ? "Refund" : "Payment";
+        String details = "Transaction ID: " + event.getId() + "\n" + "Status: " + event.getStatus();
+        String amount = event.getAmount().stripTrailingZeros().toPlainString();
 
-//             Notify receiver
-            sendEmail(
-                    event.getReceiverEmail(),
-                    "Payment Received - " + event.getSenderEmail(),
-                    "You have received a payment of " + event.getAmount() + ".\n" +
-                            "Transaction ID: " + event.getId() + "\n" +
-                            "Status: " + event.getStatus()
-            );
+        sendOnce(event.getId() + ":sender", event.getSenderEmail(),
+                noun + " Sent - " + event.getReceiverEmail(),
+                "Your " + noun.toLowerCase() + " of " + amount + " has been sent successfully.\n" + details);
 
-            log.info("Notifications sent for transaction: {}", event.getId());
+        sendOnce(event.getId() + ":receiver", event.getReceiverEmail(),
+                noun + " Received - " + event.getSenderEmail(),
+                "You have received a " + noun.toLowerCase() + " of " + amount + ".\n" + details);
 
-        } catch (Exception e) {
-            log.error("Failed to send notification for transaction: {}", event.getId(), e);
-        }
+        log.info("Notifications sent for transaction: {}", event.getId());
     }
 
-    private void sendEmail(String to, String subject, String body){
+    private void sendOnce(String key, String to, String subject, String body) {
+        if (sentEmails.alreadySent(key)) {
+            return;
+        }
         SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(from);
         message.setTo(to);
         message.setSubject(subject);
         message.setText(body);
-        message.setFrom("noreply@darshanpc.com");
         mailSender.send(message);
+        sentEmails.markSent(key);
     }
 }

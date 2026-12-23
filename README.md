@@ -1,180 +1,56 @@
 # Notification Service
 
-Part of the [Distributed Payment Processing System](https://github.com/darshanPC25/payment-processing-system).
+Part of **darshanPay**. Listens to Kafka and emails both sides of every payment and refund. Runs on port **8083**.
 
-The Notification Service is a fully decoupled, event-driven microservice that listens to payment events from Kafka and sends email confirmations to both the sender and receiver of every successful transaction. Because it operates independently via Kafka, a failure here has zero impact on payment processing.
+To run the whole system, use the start script in [payment-processing-system](https://github.com/darshanPC25/payment-processing-system).
 
----
+## How it works
 
-## Table of Contents
+- Reads topic `payment-events` in consumer group `notification-group`.
+- Sends "Payment Sent" to the sender and "Payment Received" to the receiver, or the refund versions.
+- If email fails, it retries with growing pauses for about a minute, then moves the event to `payment-events-dlt`. An email that already went out is not repeated.
+- Unreadable events go straight to `payment-events-dlt` and do not block the ones behind them.
+- Kafka can deliver an event twice, so sent emails are remembered. That memory is lost on restart, so a duplicate email is possible right after one.
 
-- [Responsibilities](#responsibilities)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Project Structure](#project-structure)
-- [Event Flow](#event-flow)
-- [Email Templates](#email-templates)
-- [Running Locally](#running-locally)
-- [Viewing Emails](#viewing-emails)
+Nothing reads `payment-events-dlt` automatically. To see what is parked there:
 
----
-
-## Responsibilities
-
-- Consume payment events from the Kafka `payment-events` topic
-- Send email confirmation to the sender after a payment is processed
-- Send email confirmation to the receiver after a payment is received
-- Handle email delivery failures gracefully without affecting the payment flow
-
----
-
-## Architecture
-
-![Notification Service LLD](https://github.com/darshanPC25/payment-processing-system/blob/main/docs/LLD-notification-service.png)
-
-```
-Kafka Topic: payment-events
-  └── Event Consumer
-        └── Notification Logic
-              ├── Email to Sender  →  Mail Server (MailHog)
-              └── Email to Receiver  →  Mail Server (MailHog)
+```bash
+docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic payment-events-dlt --from-beginning
 ```
 
-This service has no REST endpoints and no database. It is purely reactive — it only wakes up when a Kafka event arrives.
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Language | Java 17 |
-| Framework | Spring Boot 4.x |
-| Message Broker | Apache Kafka |
-| Email | JavaMailSender + MailHog (SMTP simulation) |
-| Build | Maven |
-
----
-
-## Project Structure
-
-```
-src/main/java/com/darshanpc/notificationservice/
-├── kafka/
-│   └── KafkaConsumer.java          ← listens to payment-events topic
-├── model/
-│   └── NotificationEvent.java      ← maps incoming Kafka payload
-├── security/
-│   └── SecurityConfig.java         ← permits all (no auth needed)
-└── service/
-    └── NotificationService.java    ← builds and sends emails
-```
-
----
-
-## Event Flow
-
-1. Transaction Service publishes a payment event to Kafka after a successful payment
-2. `KafkaConsumer` receives the event and deserializes it into a `NotificationEvent`
-3. `NotificationService` sends two emails:
-   - To the sender: "Your payment of ₹X has been sent"
-   - To the receiver: "You have received a payment of ₹X"
-4. If email delivery fails, the error is logged — it does not affect the payment or retry the Kafka offset
-
-### Kafka Event Payload
+Event format:
 
 ```json
 {
-  "id": "transaction-uuid",
-  "senderId": "uuid",
-  "receiverId": "uuid",
-  "senderEmail": "alice@example.com",
-  "receiverEmail": "bob@example.com",
-  "amount": 500.00,
-  "status": "SUCCESS",
-  "idempotencyKey": "txn-001"
+  "id": "uuid", "type": "PAYMENT or REFUND",
+  "senderId": "uuid", "receiverId": "uuid",
+  "senderEmail": "a@example.com", "receiverEmail": "b@example.com",
+  "amount": 200.00, "status": "SUCCESS", "idempotencyKey": "..."
 }
 ```
 
----
+The only HTTP endpoint is `GET /health`. It returns 503 until the consumer is connected to Kafka.
 
-## Email Templates
+## Configuration
 
-### Sender Email
-```
-Subject: Payment Sent - txn-001
+Read from environment variables, `.env` in this folder, or `../payment-processing-system/.env`.
 
-Your payment of 500.00 has been sent successfully.
-Transaction ID: <uuid>
-Status: SUCCESS
-```
-
-### Receiver Email
-```
-Subject: Payment Received - alice@example.com
-
-You have received a payment of 500.00.
-Transaction ID: <uuid>
-Status: SUCCESS
-```
-
----
-
-## Running Locally
-
-### Prerequisites
-- Java 17+
-- Maven
-- Docker (for Kafka and MailHog)
-
-### 1. Start infrastructure
-
-From the parent repo:
-```bash
-docker-compose up -d kafka zookeeper mailhog
-```
-
-### 2. Run the service
-
-```bash
-mvn spring-boot:run
-```
-
-Service starts on `http://localhost:8083`
-
-No `.env` file needed — this service has no database.
-
----
-
-## Viewing Emails
-
-MailHog provides a local web UI to view all emails sent by the system.
-
-Open [http://localhost:8025](http://localhost:8025) in your browser after triggering a payment.
-
-You should see two emails arrive — one for the sender and one for the receiver.
-
----
-
-## Why Kafka Instead of Direct REST?
-
-A direct REST call from Transaction Service to Notification Service would create a hard dependency — if the Notification Service is slow or down, payments would slow down or fail too.
-
-With Kafka:
-- Transaction Service publishes and moves on immediately
-- Notification Service processes events independently at its own pace
-- A Notification Service restart picks up missed events automatically (via `auto-offset-reset: earliest`)
-- New consumers (audit logs, analytics) can be added without touching any existing service
-
----
-
-## Part of
-
-This service is part of the **Distributed Payment Processing System**.
-
-| Service | Repo |
+| Variable | Default |
 |---|---|
-| Account Service | [payment-processing-account-service](https://github.com/darshanPC25/payment-processing-account-service) |
-| Transaction Service | [payment-processing-transaction-service](https://github.com/darshanPC25/payment-processing-transaction-service) |
-| Notification Service | You are here |
-| System Overview | [payment-processing-system](https://github.com/darshanPC25/payment-processing-system) |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` |
+| `MAIL_HOST`, `MAIL_PORT` | `localhost`, `1025` (MailHog) |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | empty |
+| `MAIL_SMTP_AUTH`, `MAIL_SMTP_STARTTLS` | `false`, `false` |
+| `MAIL_FROM` | `noreply@darshanpc.com` |
+| `NOTIFICATION_SERVICE_PORT` | `8083` |
+
+## Run and test
+
+Needs Java 17+.
+
+```bash
+./mvnw spring-boot:run     # Windows: .\mvnw.cmd spring-boot:run
+./mvnw test                # embedded Kafka broker, no setup needed
+```
+
+Locally, read the emails at http://localhost:8025.
