@@ -4,6 +4,12 @@ Part of **darshanPay**. Listens to Kafka and emails both sides of every payment 
 
 To run the whole system, use the start script in [payment-processing-system](https://github.com/darshanPC25/payment-processing-system).
 
+## What it sends
+
+One payment and its refund, as they arrive in MailHog. Each person gets their own email. The addresses are demo data.
+
+![MailHog inbox with Payment Sent, Payment Received, Refund Sent and Refund Received emails](docs/screenshots/emails.png)
+
 ## How it works
 
 - Reads topic `payment-events` in consumer group `notification-group`.
